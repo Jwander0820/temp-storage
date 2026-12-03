@@ -12,7 +12,8 @@ import {
 } from "../repositories/invitation-repository";
 import { hashPepperedValue, isRandomToken32, randomToken } from "../utils/hash";
 
-export const INVITATION_SESSION_COOKIE = "jwander_upload_session";
+// __Host- keeps sibling subdomains from fixing a victim into an attacker's invitation session.
+export const INVITATION_SESSION_COOKIE = "__Host-jwander_upload_session";
 function invitationTokenHash(pepper: string, token: string): Promise<string> {
   return hashPepperedValue(pepper, `invitation\u0000${token}`);
 }
@@ -63,7 +64,7 @@ export async function createInvitationSession(
     httpOnly: true,
     secure: true,
     sameSite: "Strict",
-    path: "/api/",
+    path: "/",
     maxAge: sessionExpiresAt - now,
   });
   return sessionExpiresAt;
@@ -86,7 +87,7 @@ export async function revokeCurrentInvitationSession(context: Context<AppEnv>): 
     const tokenHash = await sessionTokenHash(context.env.DELETE_TOKEN_PEPPER, token);
     await revokeSessionByTokenHash(context.env.DB, tokenHash, Math.floor(Date.now() / 1000));
   }
-  deleteCookie(context, INVITATION_SESSION_COOKIE, { path: "/api/", secure: true });
+  deleteCookie(context, INVITATION_SESSION_COOKIE, { path: "/", secure: true });
 }
 
 export function createInvitationTokenHash(pepper: string, token: string): Promise<string> {

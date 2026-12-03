@@ -24,6 +24,7 @@ import {
   revokeAllAdminSessions,
   revokeCurrentAdminSession,
 } from "../services/admin-session-service";
+import { hasValidAccessIdentity } from "../services/access-service";
 import { toPublicFile } from "../services/file-service";
 import { createInvitationTokenHash } from "../services/invitation-service";
 import { verifyTurnstile } from "../services/turnstile-service";
@@ -163,6 +164,12 @@ adminRoutes.post(
   adminLoginRateLimitMiddleware,
   jsonBodyLimitMiddleware,
   async (context) => {
+    // Reject before reading the body or spending a Turnstile verification: a request that reached
+    // the Worker without a Cloudflare Access identity bypassed the outer admin boundary.
+    if (!(await hasValidAccessIdentity(context))) {
+      logAdminLogin(context.get("requestId"), false);
+      throw adminLoginFailure();
+    }
     const authorization = context.req.header("Authorization");
     const match = /^Bearer\s+(.+)$/u.exec(authorization ?? "");
     let input: unknown;

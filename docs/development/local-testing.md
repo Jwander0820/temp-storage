@@ -21,7 +21,7 @@ Worker 會在 official always-pass secret 與 localhost origin 同時成立時�
 
 不要把 `.dev.vars` 加入 Git，也不要用範例檔直接覆寫既有 secrets。
 
-本機 `ADMIN_TOKEN` 同樣必須是 43–512 個 URL-safe 字元；可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 產生。正式 Cloudflare Access 不在本機模擬，localhost 直接進入管理 token + Turnstile 流程。
+本機 `ADMIN_TOKEN` 同樣必須是 43–512 個 URL-safe 字元；可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 產生。Worker 端 Cloudflare Access 驗證在 `UPLOAD_ORIGIN` 為 localhost 且 `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` 皆為空（`.dev.vars.example` 預設）時停用，localhost 直接進入管理 token + Turnstile 流程；邊緣 Access application 不在本機模擬。若填入任一值，必須兩者皆為有效設定，本機也會要求有效 Access token。自動測試以固定的測試專用簽章金鑰與 mock 的 certs URL 驗證 Access 邏輯。
 
 ## 啟動
 

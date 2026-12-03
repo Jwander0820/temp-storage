@@ -2,7 +2,7 @@ import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../app-types";
 import { getConfig } from "../env";
 
-function reportOnlyPolicy(cdnOrigin: string): string {
+function contentSecurityPolicy(cdnOrigin: string): string {
   return [
     "default-src 'self'",
     "base-uri 'none'",
@@ -22,10 +22,13 @@ function reportOnlyPolicy(cdnOrigin: string): string {
 
 export const securityHeadersMiddleware = createMiddleware<AppEnv>(async (context, next) => {
   await next();
-  context.header(
-    "Content-Security-Policy-Report-Only",
-    reportOnlyPolicy(getConfig(context.env).cdnOrigin),
-  );
+  // Stored-file responses carry their own sandbox policy; never replace it with the page policy.
+  if (!context.res.headers.has("Content-Security-Policy")) {
+    context.header(
+      "Content-Security-Policy",
+      contentSecurityPolicy(getConfig(context.env).cdnOrigin),
+    );
+  }
   context.header("Referrer-Policy", "no-referrer");
   context.header("X-Content-Type-Options", "nosniff");
   context.header("X-Frame-Options", "DENY");

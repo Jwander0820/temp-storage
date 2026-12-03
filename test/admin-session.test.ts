@@ -6,6 +6,7 @@ import {
   createTestInvitationSession,
   mockSuccessfulTurnstile,
   resetState,
+  signAccessJwt,
   TEST_ADMIN_TOKEN,
   TEST_UPLOAD_ORIGIN,
 } from "./helpers";
@@ -23,6 +24,7 @@ async function login(
       headers: {
         Authorization: `Bearer ${token}`,
         "CF-Connecting-IP": ip,
+        "Cf-Access-Jwt-Assertion": await signAccessJwt(),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ turnstileToken }),
@@ -55,9 +57,11 @@ describe("admin browser session", () => {
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("Secure");
     expect(setCookie).toContain("SameSite=Strict");
-    expect(setCookie).toContain("Path=/api");
+    expect(setCookie).toContain("Path=/");
+    expect(setCookie).toContain("__Host-jwander_admin_session=");
+    expect(setCookie).not.toContain("Domain");
     expect(setCookie).not.toContain(TEST_ADMIN_TOKEN);
-    const cookie = setCookie.split(";", 1)[0] ?? setCookie;
+    const cookie = `${setCookie.split(";", 1)[0] ?? setCookie}; CF_Authorization=${await signAccessJwt()}`;
 
     const session = await adminRequest("/api/admin/session", cookie);
     expect(session.status).toBe(200);
@@ -183,7 +187,7 @@ describe("admin browser session", () => {
       }),
     );
     expect(response.status).toBe(204);
-    expect(response.headers.get("Set-Cookie")).toContain("jwander_admin_session=");
+    expect(response.headers.get("Set-Cookie")).toContain("__Host-jwander_admin_session=");
     for (const cookie of sessions) {
       expect((await adminRequest("/api/admin/status", cookie)).status).toBe(401);
     }

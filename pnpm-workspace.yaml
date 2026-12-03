@@ -3,6 +3,9 @@ allowBuilds:
   sharp: true
   workerd: true
 enableGlobalVirtualStore: false
-overrides:
-  brace-expansion: 5.0.9
 verifyDepsBeforeRun: warn
+overrides:
+  cross-spawn: 7.1.2
+  shell-quote: 1.12.0
+  source-map-js: 1.2.4
+  ws: 8.23.1

@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JSON_BODY_MAX_BYTES } from "../src/middleware/request-protection";
 import {
+  INVITATION_SESSION_COOKIE,
   createTestAdminSession,
   createTestInvitationSession,
   mockSuccessfulTurnstile,
@@ -186,17 +187,18 @@ describe("public request protections", () => {
 
     const invalidInvitationSession = await exports.default.fetch(
       new Request("https://upload.example.test/api/storage", {
-        headers: { Cookie: `jwander_upload_session=${"A".repeat(44)}` },
+        headers: { Cookie: `${INVITATION_SESSION_COOKIE}=${"A".repeat(44)}` },
       }),
     );
     expect(invalidInvitationSession.status).toBe(401);
   });
 
-  it("emits the tightened CSP candidate in report-only mode", async () => {
+  it("enforces the tightened CSP without a report-only header", async () => {
     const response = await exports.default.fetch(
       new Request("https://upload.example.test/api/health"),
     );
-    const policy = response.headers.get("Content-Security-Policy-Report-Only");
+    const policy = response.headers.get("Content-Security-Policy");
+    expect(response.headers.has("Content-Security-Policy-Report-Only")).toBe(false);
     expect(policy).toContain("frame-ancestors 'none'");
     expect(policy).toContain("img-src 'self' data: https://cdn.example.test");
     expect(policy).toContain("media-src 'self' blob: https://cdn.example.test");
@@ -278,5 +280,55 @@ describe("same-origin session mutation protection", () => {
       }),
     );
     expect(session.status).toBe(401);
+  });
+});
+
+// Hono <= 4.13.15 skipped wildcard middleware for these paths (GHSA-h7mg-cq63-vhpq).
+describe("encoded line terminator paths", () => {
+  const ENCODED_LINE_TERMINATORS = ["%0A", "%0D", "%E2%80%A8", "%E2%80%A9"];
+
+  beforeEach(async () => {
+    await resetState();
+  });
+
+  it("keeps the global security headers on unmatched paths", async () => {
+    for (const terminator of ENCODED_LINE_TERMINATORS) {
+      const response = await exports.default.fetch(
+        new Request(`${TEST_UPLOAD_ORIGIN}/api/health${terminator}`),
+      );
+      expect(response.status, terminator).toBe(404);
+      expect(response.headers.get("X-Frame-Options"), terminator).toBe("DENY");
+      expect(response.headers.get("X-Content-Type-Options"), terminator).toBe("nosniff");
+      expect(response.headers.get("Referrer-Policy"), terminator).toBe("no-referrer");
+      expect(response.headers.get("Content-Security-Policy"), terminator).toContain(
+        "frame-ancestors 'none'",
+      );
+      expect(response.headers.get("X-Request-Id"), terminator).toBeTruthy();
+    }
+  });
+
+  it("requires an admin session before admin routing", async () => {
+    for (const terminator of ENCODED_LINE_TERMINATORS) {
+      const response = await exports.default.fetch(
+        new Request(`${TEST_UPLOAD_ORIGIN}/api/admin/status${terminator}`),
+      );
+      expect(response.status, terminator).toBe(401);
+      await expect(response.json(), terminator).resolves.toMatchObject({
+        error: { code: "INVALID_REQUEST" },
+      });
+    }
+  });
+
+  it("rejects cross-origin session mutations before routing", async () => {
+    const cookie = await createTestAdminSession();
+    for (const terminator of ENCODED_LINE_TERMINATORS) {
+      const response = await exports.default.fetch(
+        new Request(`${TEST_UPLOAD_ORIGIN}/api/admin/sessions/revoke-all${terminator}`, {
+          method: "POST",
+          headers: { Cookie: cookie, Origin: "https://cdn.example.test" },
+        }),
+      );
+      expect(response.status, terminator).toBe(403);
+    }
   });
 });

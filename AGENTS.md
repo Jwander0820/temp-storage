@@ -57,7 +57,7 @@
 - 「僅瀏覽與下載」邀請對外額度為 `0 個 / 0 B`，後端必須拒絕所有上傳入口；不能只隱藏 UI。
 - 一般邀請額度用完後只拒絕新 reservation，仍可在邀請與 session 有效時瀏覽及下載。
 - Admin session、invitation session、delete token 是不同能力，不得互相推導或擴權。
-- 不得在 API 回應、log、文件或前端暴露 R2 object key、token hash、pepper、原始管理 token 或 IP hash。
+- 不得在 API 回應、log、文件或前端暴露 R2 object key、token hash、pepper、原始管理 token 或 IP hash；唯一已記載的例外是白名單 inline 媒體的公開 CDN `previewUrl`（`${CDN_ORIGIN}/temp-storage/objects/...`）。
 - 檔案類型同時依宣告、副檔名與內容偵測判斷；禁止類型必須 fail closed。
 - R2 操作限定 `temp-storage/objects/` prefix，不得影響同 bucket 的其他既有物件。
 

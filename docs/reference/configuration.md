@@ -118,9 +118,33 @@ ADMIN_TOKEN
 UPLOAD_ACCESS_CODE
 ```
 
+Cloudflare Access 驗證（程式上為選用 binding，正式環境必須設定）：
+
+```text
+ACCESS_TEAM_DOMAIN
+ACCESS_AUD
+```
+
 本機若同時使用 Cloudflare 官方 always-pass Turnstile 測試 secret 與 localhost origin，Worker 會自動辨識測試模式；官方測試 secret 若搭配非本機 origin，會直接 fail closed。任何 secret 都不得寫入 `wrangler.jsonc`、Git、前端、文件或 log。
 
 `ADMIN_TOKEN` 是只供 `POST /api/admin/session` 使用的 bootstrap credential，不是 Admin API master key。程式要求 43–512 個 URL-safe 字元；正式值應以 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 產生並放入 Worker secret。其他 `/api/admin/*` 只接受有效 admin session。
+
+## Cloudflare Access 驗證
+
+Worker 除了依賴邊緣的 Access application，也會自行驗證 Access application token：
+
+- `ACCESS_TEAM_DOMAIN`：`https://<team>.cloudflareaccess.com` 或僅 host；只接受 `*.cloudflareaccess.com`。
+- `ACCESS_AUD`：Access application 的 64 位十六進位 Application Audience (AUD) Tag，位於 Zero Trust → Access → Applications → 該應用程式 → Overview。
+
+兩者皆以 Worker secret 設定（`pnpm cf:secret:access-team` 與 `pnpm cf:secret:access-aud`，分別等同 `wrangler secret put ACCESS_TEAM_DOMAIN` 與 `wrangler secret put ACCESS_AUD`），`.dev.vars.example` 列出空值。
+
+- Token 來源：優先使用 `Cf-Access-Jwt-Assertion` header，否則使用 `CF_Authorization` Cookie（Access application 路徑以外的路由，例如 `/api/files`，只會收到 Cookie）。
+- 檢查項目：RS256 簽章（金鑰取自 `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`，每個 isolate 快取 1 小時；遇到未知 `kid` 最多每 5 分鐘重新抓取一次；抓取失敗後 30 秒才會重試）、`iss` 等於 team domain、`aud` 包含 `ACCESS_AUD`、`exp` 在未來、`nbf`／`iat` 不得超過現在 60 秒之後。Claims 先於金鑰抓取檢查。
+- 適用範圍：`POST /api/admin/session`（限流之後、讀取 body 與 Turnstile 之前）、其餘 `/api/admin/*`（透過 admin session 解析），以及 `GET /api/files` 與 `GET /api/session/capabilities` 的 admin 能力。後兩者在沒有有效 Access identity 時，admin session Cookie 不算 admin：`/api/files` 退回 invitation session 處理，capabilities 回傳 `{ "admin": false }`。沒有 admin session Cookie 的請求不需要 Access，邀請流程不受影響。
+- 本機開發：`UPLOAD_ORIGIN` 為 localhost、127.0.0.1 或 `[::1]`，且兩個值都為空或未設定時，停用此檢查。
+- Fail closed：其他 origin 若任一值缺少或格式錯誤，管理員登入與帶 admin Cookie 的請求回覆 500「Cloudflare Access 設定無效。」。
+- 驗證失敗回覆 401「管理員驗證失敗。」，並記錄結構化 `admin_access.rejected` 事件，含 `reason`（`missing`、`malformed`、`claims`、`unknown_key`、`signature`）與 requestId，不記錄 token。
+- 部署順序：兩個 secret 必須在部署此版本前設定，否則管理功能無法使用。邊緣 Access application 仍須保護 `/admin`、`/admin/*` 與 `/api/admin/*`。
 
 ## Rate Limiting bindings
 
@@ -144,9 +168,17 @@ UPLOAD_ACCESS_CODE
 
 Cleanup run 的狀態定義：沒有局部失敗為 `completed`；同一 run 同時有成功進度與局部失敗為 `partial`；沒有成功進度的局部失敗或任何頂層 fatal error 為 `failed`。`finished_at` 使用流程實際結束時間，不沿用排程開始時間。
 
-## CSP 觀察模式
+## CSP
 
-`public/index.html` 既有 CSP meta policy 持續保護目前已驗證的來源；Worker 另外送出較嚴格的 `Content-Security-Policy-Report-Only` header，將圖片與影音來源收斂到 `CDN_ORIGIN`，並觀察 `frame-ancestors 'none'`、`worker-src 'none'` 等候選規則。完成瀏覽器與 Turnstile 驗收前，不把這組候選規則切換成強制 header。
+`public/index.html` 既有 CSP meta policy 持續保留；Worker 另外強制送出 `Content-Security-Policy` header：
+
+```text
+default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; font-src 'self'; img-src 'self' data: <CDN_ORIGIN>; media-src 'self' blob: <CDN_ORIGIN>; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'none'
+```
+
+已儲存檔案的回應保留各自的政策且不被覆寫：`/p/:id` 使用 `default-src 'none'; sandbox`，`/d/:id` 使用 `sandbox`。
+
+若正式環境出現 violation 導致頁面故障，回退方式是將 `src/middleware/security-headers.ts` 改為以 `Content-Security-Policy-Report-Only` 送出相同政策並重新部署，再修正來源。
 
 ## JSON request body
 
@@ -154,7 +186,9 @@ Cleanup run 的狀態定義：沒有局部失敗為 `completed`；同一 run 同
 
 ## Session mutation Origin
 
-帶有 `jwander_admin_session` 或 `jwander_upload_session` Cookie 的 `POST`、`PUT`、`PATCH`、`DELETE`，`Origin` 必須與正規化後的 `UPLOAD_ORIGIN` 完全一致。一般同源瀏覽器要求不需額外操作；缺少 Origin、`Origin: null` 及其他子網域會在 session 與資料存取前回覆 403。沒有本系統 session Cookie 的公開 capability 仍依各端點原有的 Turnstile、Authorization 或匿名規則處理。
+Session Cookie 為 `__Host-jwander_admin_session` 與 `__Host-jwander_upload_session`：`Path=/`、`Secure`、`HttpOnly`、`SameSite=Strict`、不設 `Domain`。`__Host-` 前綴使同站子網域（例如 `cdn.jwander.net`）無法植入或遮蔽這些 Cookie，避免受害者被固定到攻擊者的邀請 session。部署此命名會使既有 session 失效一次：管理員需重新登入，受邀者需重新開啟邀請連結。
+
+帶有上述任一 Cookie 的 `POST`、`PUT`、`PATCH`、`DELETE`，`Origin` 必須與正規化後的 `UPLOAD_ORIGIN` 完全一致。一般同源瀏覽器要求不需額外操作；缺少 Origin、`Origin: null` 及其他子網域會在 session 與資料存取前回覆 403。沒有本系統 session Cookie 的公開 capability 仍依各端點原有的 Turnstile、Authorization 或匿名規則處理。
 
 ## 檔案政策
 
