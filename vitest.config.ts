@@ -19,6 +19,9 @@ export default defineConfig({
           UPLOADS_ENABLED: "true",
           UPLOAD_ORIGIN: "https://upload.example.test",
           CDN_ORIGIN: "https://cdn.example.test",
+          // Access is enforced in tests; test/helpers.ts serves the matching signing keys.
+          ACCESS_TEAM_DOMAIN: "https://test-team.cloudflareaccess.com",
+          ACCESS_AUD: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         },
       },
     })),

@@ -10,6 +10,10 @@ UPLOAD_ORIGIN=http://localhost:8976
 CDN_ORIGIN=http://localhost:8976
 # Optional private gate. Leave empty to disable.
 UPLOAD_ACCESS_CODE=
+# Cloudflare Access for admin routes. Leaving both empty disables the check only while
+# UPLOAD_ORIGIN is localhost; every other origin requires both values.
+ACCESS_TEAM_DOMAIN=
+ACCESS_AUD=
 
 # Optional local overrides for the non-secret defaults in wrangler.jsonc.
 # Production values belong in wrangler.jsonc or the matching Cloudflare environment variables.

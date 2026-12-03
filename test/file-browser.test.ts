@@ -6,6 +6,7 @@ import {
   createTestInvitationSession,
   mockSuccessfulTurnstile,
   resetState,
+  signAccessJwt,
   TEST_UPLOAD_ORIGIN,
 } from "./helpers";
 
@@ -238,13 +239,17 @@ describe("shared file browser", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${adminToken}`,
+          "Cf-Access-Jwt-Assertion": await signAccessJwt(),
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ turnstileToken: "test-admin-challenge" }),
       }),
     );
     const cookie = (login.headers.get("Set-Cookie") ?? "").split(";", 1)[0] ?? "";
-    const adminHeaders = { Cookie: cookie, Origin: TEST_UPLOAD_ORIGIN };
+    const adminHeaders = {
+      Cookie: `${cookie}; CF_Authorization=${await signAccessJwt()}`,
+      Origin: TEST_UPLOAD_ORIGIN,
+    };
 
     const sharedBrowse = await exports.default.fetch(
       new Request("https://upload.example.test/api/files?type=all", {
