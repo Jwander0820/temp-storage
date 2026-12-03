@@ -24,7 +24,7 @@ HEAD   /d/:fileId
 
 - `POST /api/invitations/exchange` 以 invitation token、Turnstile token 與選用 access code 交換 HttpOnly invitation session；在 JSON parsing 與 Turnstile 前先套用每 IP 每分鐘 20 次限流。
 - `GET /api/config` 回傳前端需要的非秘密限制、Turnstile site key、`uploadOrigin` 與 `cdnOrigin`；前端以 `uploadOrigin` 驗證 download URL 與刪除連結，並以 `cdnOrigin` 驗證 preview URL。驗證使用伺服器設定，避免本機以 `127.0.0.1` 開頁、設定為 `localhost` 時誤拒絕有效連結。
-- `GET /api/session/capabilities` 只回傳 `{ "admin": boolean }`，供公開頁面決定是否顯示管理操作；它不受 Cloudflare Access 保護，也不是授權依據。
+- `GET /api/session/capabilities` 只回傳 `{ "admin": boolean }`，供公開頁面決定是否顯示管理操作；它位於邊緣 Access application 範圍外，也不是授權依據；只有 admin session Cookie 搭配有效 Cloudflare Access 身分（`CF_Authorization` Cookie）時才回 `true`，否則回 `{ "admin": false }`。
 - 上傳完成回應會額外且僅一次回傳 `deleteToken` 與 `/delete/:fileId#token=...` 形式的 `deleteUrl`。明文 token 不寫入 D1，也沒有查詢或補發 API。
 - `/delete/:fileId` 是不需登入的確認頁；fragment 不會隨初始 GET 送到伺服器。頁面先載入公開設定與檔案資訊，使用者確認後才以 `Authorization: DeleteToken ...` 呼叫 `DELETE /api/delete/:fileId`。
 - 刪除成功回覆 204；metadata 尚保留時，正確 token 的重複刪除同樣回覆 204。metadata 不存在回覆 404，錯誤 token 回覆 403，限流回覆 429。頁面查詢發現檔案已刪除或到期時顯示「檔案已不存在」。
@@ -53,7 +53,7 @@ PUT    /api/uploads/:uploadId
 
 回應另含目前 `partition` 和可選 `partitions: [{id, label}]`。清單項目包含 `partitionId`、`partitionLabel`；僅管理員清單額外回傳 `uploaderLabel`。匿名單檔 API 不回傳分區名稱或上傳者標籤。
 
-清單只回傳 `active` 且未到期的安全公開欄位，使用 `created_at DESC, id DESC` keyset 分頁，固定 `private, no-store`。回應不得包含 R2 object key、invitation ID、上傳者 hash 或刪除憑證。
+清單只回傳 `active` 且未到期的安全公開欄位，使用 `created_at DESC, id DESC` keyset 分頁，固定 `private, no-store`。回應不得包含 invitation ID、上傳者 hash、token hash 或刪除憑證，也不單獨回傳 R2 object key 欄位。唯一例外是白名單 inline 媒體的 `previewUrl`：它是公開 CDN URL `${CDN_ORIGIN}/temp-storage/objects/YYYY/MM/DD/<fileId>`，必然含有 object key，屬於直接 CDN 交付的既定設計。`download_only` 檔案不回傳 object 位置，但其 key 可由公開 file id 與建立日期推得，這是允許 CDN 直接存取下已接受的行為。管理員登入視為 admin 能力：管理員 Cookie 沒有有效 Access 身分時，`/api/files` 退回 invitation session 處理。
 
 Browse-only invitation session 可以使用檔案與容量查詢，但所有 `/api/uploads/*` 都必須由後端回覆 403。
 
@@ -67,7 +67,7 @@ Browse-only invitation session 可以使用檔案與容量查詢，但所有 `/a
 POST   /api/admin/session
 ```
 
-此端點依序套用每 IP 每分鐘 5 次的獨立限流、Turnstile 與 timing-safe `ADMIN_TOKEN` 比對，成功後建立 4 小時 HttpOnly admin session。永久 `ADMIN_TOKEN` 只允許用於這個交換動作，不能直接呼叫其他管理 API。
+此端點依序套用每 IP 每分鐘 5 次的獨立限流、Worker 端 Cloudflare Access token 驗證（在讀取 body 與 Turnstile 之前）、Turnstile 與 timing-safe `ADMIN_TOKEN` 比對，成功後建立 4 小時 HttpOnly admin session。永久 `ADMIN_TOKEN` 只允許用於這個交換動作，不能直接呼叫其他管理 API。
 
 ## Admin session
 
@@ -92,7 +92,7 @@ DELETE /api/admin/files/:fileId
 
 上述端點只接受有效的 HttpOnly admin session。即使 `Authorization: Bearer {ADMIN_TOKEN}` 完全正確，也必須回覆 401。`POST /api/admin/sessions/revoke-all` 會撤銷所有管理 session、清除目前 Cookie，並回覆 204。
 
-正式環境預期由 Cloudflare Access 額外保護 `/admin`、`/admin/*` 與 `/api/admin/*`；Access 是 Worker 外層的 infrastructure boundary，本機不模擬這一層。
+正式環境由 Cloudflare Access 保護 `/admin`、`/admin/*` 與 `/api/admin/*`，Worker 也會自行驗證 Access application token（`Cf-Access-Jwt-Assertion` header，否則 `CF_Authorization` Cookie；檢查 RS256 簽章、`iss`、`aud`、`exp`、`nbf`／`iat`）。所有 `/api/admin/*`（含 `POST /api/admin/session`）缺少或無效時回覆 401「管理員驗證失敗。」；Worker 的 `ACCESS_TEAM_DOMAIN`／`ACCESS_AUD` 缺少或格式錯誤時回覆 500「Cloudflare Access 設定無效。」。僅在 `UPLOAD_ORIGIN` 為 localhost 且兩值皆為空時停用，詳見 [`configuration.md`](./configuration.md)。
 
 `GET /api/admin/files` 支援：
 
@@ -120,10 +120,11 @@ DELETE /api/admin/files/:fileId
 ## 回應與安全原則
 
 - 會解析 JSON 的 mutation route 上限為 16 KiB；超限回覆 413，格式錯誤回覆 400。
+- Session Cookie 名稱為 `__Host-jwander_admin_session` 與 `__Host-jwander_upload_session`（`Path=/`、`Secure`、`HttpOnly`、`SameSite=Strict`、無 `Domain`），避免同站子網域植入或遮蔽。
 - 帶有 admin／invitation session Cookie 的 mutation 必須使用完全符合 `UPLOAD_ORIGIN` 的 `Origin`；缺少、`null` 或 sibling-origin 會回覆 403。
 - Session、檔案資訊、容量與管理回應使用 private/no-store 語意。
 - `/api/session/capabilities` 的結果僅用於 UI；管理動作由 `/api/admin/*` 重新驗證 admin session。上傳者刪除則由 DeleteToken route 獨立驗證單檔憑證，不要求 invitation 或 admin session。
-- 所有錯誤包含 `requestId`，但不得暴露 secret、原始 token、Authorization、IP 或 object key。
+- 所有錯誤包含 `requestId`，但不得暴露 secret、原始 token、Authorization、IP 或 object key（白名單 inline 媒體的 CDN `previewUrl` 為唯一已記載例外）。
 - 檔案 ID、invitation session、admin session 與 delete token 是不同能力，不得互相推導。
 - Collection route 不提供 R2 bucket listing；公開單檔 URL 也不能取得其他檔案。
 

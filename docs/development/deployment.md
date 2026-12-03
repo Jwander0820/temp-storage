@@ -92,6 +92,13 @@ ADMIN_TOKEN
 UPLOAD_ACCESS_CODE
 ```
 
+Cloudflare Access 驗證（程式上為選用 binding，正式環境必須設定，缺少時管理功能 fail closed）：
+
+```text
+ACCESS_TEAM_DOMAIN
+ACCESS_AUD
+```
+
 Secret 只能放在 Cloudflare runtime secrets 或本機 `.dev.vars`，不得寫入 GitHub Builds variables、repository、文件、log 或前端。
 
 `ADMIN_TOKEN` 必須是 43–512 個 URL-safe 字元（`A-Z`、`a-z`、`0-9`、`_`、`-`）。建議直接產生 32 bytes 隨機材料，而不是自行設計密碼：
@@ -109,7 +116,11 @@ pnpm run cf:secret:turnstile
 pnpm run cf:secret:delete-pepper
 pnpm run cf:secret:ip-pepper
 pnpm run cf:secret:admin
+pnpm run cf:secret:access-team
+pnpm run cf:secret:access-aud
 ```
+
+`ACCESS_TEAM_DOMAIN` 填 `https://<team>.cloudflareaccess.com`（或僅 host）；`ACCESS_AUD` 填 Access application 的 64 位十六進位 Application Audience (AUD) Tag（Zero Trust → Access → Applications → 該應用程式 → Overview）。**這兩個 secret 必須在部署包含 Worker 端 Access 驗證的版本之前設定**，否則管理員登入與 admin 功能不可用。
 
 需要第二道共用存取碼時：
 
@@ -129,7 +140,7 @@ upload.jwander.net/api/admin/*
 
 `/admin` 與 `/admin/*` 必須分別列出。Allow policy 只加入管理員身分，初始 Access session 可設為 24 小時。不得保護 `/`、`/invite`、`/files`、`/file/*`、檔案傳輸路由或 `/api/session/capabilities`，以免一般受邀使用者被迫登入 Access。
 
-Access 不由 Worker 程式模擬；本機只驗證 Turnstile、`ADMIN_TOKEN` 與 4 小時 admin session。正式環境的管理邊界為 Access + bootstrap token + admin session。
+Worker 會再自行驗證 Access application token（`Cf-Access-Jwt-Assertion` header 或 `CF_Authorization` Cookie 的簽章、`iss`、`aud` 與時間 claims），不只依賴邊緣 Access；設定見 [`../reference/configuration.md`](../reference/configuration.md)。本機 `UPLOAD_ORIGIN` 為 localhost 且 `ACCESS_TEAM_DOMAIN`／`ACCESS_AUD` 皆為空時停用此檢查，只驗證 Turnstile、`ADMIN_TOKEN` 與 4 小時 admin session；非本機 origin 設定缺少或格式錯誤時回覆 500 並 fail closed。正式環境的管理邊界為 Access（邊緣與 Worker 端）+ bootstrap token + admin session。
 
 ## 建立新環境
 
@@ -188,10 +199,13 @@ Health 預期回傳：
 - `/`、`/invite`、`/files`、`/file/:id` 與 `/api/session/capabilities` 不出現 Access 登入。
 - `/admin` 先通過 Access，再顯示管理 token gate。
 - 沒有 Access 時 `/api/admin/status` 在 Worker 前被阻擋。
+- 編碼路徑如 `/api/%61dmin/session` 與 `/%61pi/admin/session` 必須被拒絕（由 Access 或 Worker 回 401），因為 Hono 會解碼 percent-encoded path。
 - 正確 `ADMIN_TOKEN` 直接放在其他 Admin API 的 Bearer header 仍回覆 401。
 
 部署後也要在瀏覽器 DevTools 確認首頁、邀請交換、Turnstile、上傳、公開圖片、影音預覽與管理頁沒有
-`Content-Security-Policy-Report-Only` violation。候選 CSP 至少穩定觀察一週後，才評估改成強制 header。
+CSP violation。Worker 已強制送出 `Content-Security-Policy`（政策見 [`../reference/configuration.md`](../reference/configuration.md)）；若 violation 導致頁面故障，將 `src/middleware/security-headers.ts` 改回以 `Content-Security-Policy-Report-Only` 送出相同政策並重新部署。
+
+此版本改用 `__Host-` 前綴 session Cookie，部署後既有 session 會失效一次：管理員需重新登入，受邀者需重新開啟邀請連結。
 
 ## HTTPS 與 HSTS（手動設定）
 

@@ -78,10 +78,14 @@ test/                   # Workers runtime、D1 與 R2 整合測試
 | Invitation session  | HttpOnly Cookie                              | 共享檔案清單、容量、上傳；每次請求重新驗證邀請狀態與期限             |
 | Browse-only session | `can_upload = 0` 的 invitation session       | 可瀏覽、預覽與下載；所有 `/api/uploads/*` 由後端回覆 403             |
 | Admin bootstrap     | Access 後通過限流、Turnstile 與管理 token    | 只可由 `POST /api/admin/session` 交換 admin session                  |
-| Admin session       | 4 小時 HttpOnly Cookie                       | 邀請管理、共享檔案 capability 與管理員刪除                           |
+| Admin session       | 4 小時 HttpOnly Cookie，且需有效 Access 身分 | 邀請管理、共享檔案 capability 與管理員刪除                           |
 | Delete token        | 完成上傳時一次回傳的 URL-fragment capability | 刪除對應單檔，不授予其他檔案或管理能力；不保存明文、不可補發         |
 
 這些能力彼此獨立。永久 `ADMIN_TOKEN` 不能直接操作管理 API；Admin session 不自動授予上傳權限；browse-only invitation 不可因額度欄位或 UI 狀態繞過後端限制。正式環境以 Cloudflare Access 只包住 `/admin`、`/admin/*` 與 `/api/admin/*`，不得讓一般邀請流程經過 Access。
+
+Worker 也會自行驗證 Cloudflare Access application token（`Cf-Access-Jwt-Assertion` header，或 `CF_Authorization` Cookie），不只信任邊緣 Access：`POST /api/admin/session`、其餘 `/api/admin/*`，以及 `GET /api/files` 與 `GET /api/session/capabilities` 的 admin 能力都需要有效 Access 身分。Admin session Cookie 只在同時有有效 Access 身分時才算 admin；沒有時 `/api/files` 退回 invitation session 處理，capabilities 回 `{ "admin": false }`。沒有 admin session Cookie 的請求不需要 Access，邀請流程不變。這是縱深防禦：邊緣設定錯誤或路徑編碼繞過時，Worker 仍會拒絕。
+
+Session Cookie 使用 `__Host-` 前綴（`__Host-jwander_admin_session`、`__Host-jwander_upload_session`），`Path=/`、`Secure`、`HttpOnly`、`SameSite=Strict`、無 `Domain`，使同站子網域（如 `cdn.jwander.net`）不能植入或遮蔽 Cookie，避免受害者被固定到攻擊者的邀請 session。
 
 帶有 admin 或 invitation session Cookie 的 `POST`、`PUT`、`PATCH`、`DELETE` 必須提供完全符合 `UPLOAD_ORIGIN` 的 `Origin`。缺少 Origin、`Origin: null` 或同一主網域下其他子網域的要求，會在 session、D1 與 R2 操作前回覆 403；匿名 mutation 與不使用 Cookie 的 capability 仍由各自的既有驗證處理。
 
@@ -106,14 +110,15 @@ test/                   # Workers runtime、D1 與 R2 整合測試
 ### 6.2 管理員登入
 
 ```text
-Cloudflare Access（正式環境）
+Cloudflare Access（正式環境，邊緣）
   → ADMIN_LOGIN_RATE_LIMITER（5 次／分鐘／IP）
+  → Worker 端 Access JWT 驗證（讀取 body 與 Turnstile 前）
   → Turnstile
   → timing-safe ADMIN_TOKEN 比對
   → 4 小時 HttpOnly Admin Session
 ```
 
-所有後續 `/api/admin/*` 只接受 admin session。`GET /api/session/capabilities` 位於 Access 範圍外，只回傳 `admin: true/false` 給 `/files` 與 `/file/:id` 使用；真正管理動作仍由伺服器重新授權。
+所有後續 `/api/admin/*` 只接受 admin session，且同樣需要有效 Access 身分。`GET /api/session/capabilities` 位於邊緣 Access 範圍外，只回傳 `admin: true/false` 給 `/files` 與 `/file/:id` 使用；Admin Cookie 需搭配有效 `CF_Authorization` 才回 `true`，真正管理動作仍由伺服器重新授權。
 
 ### 6.3 上傳
 
@@ -143,7 +148,7 @@ PUT /api/uploads/:uploadId
 
 - `/api/files` 需要有效 invitation 或 admin session，使用 `created_at + id` cursor 分頁。
 - `partition` 篩選在 SQL 分頁前套用；私密邀請預設顯示自己的分區，可切換共用區，不能查其他分區或 `all`。管理員預設顯示全部。
-- 清單只回傳 `active` 且未到期的安全 public serializer，不含 object key、hash 或 invitation ID。
+- 清單只回傳 `active` 且未到期的安全 public serializer，不含 hash、pepper 或 invitation ID，也不單獨回傳 object key 欄位。唯一例外是白名單 inline 媒體的 `previewUrl`：它是公開 CDN URL `${CDN_ORIGIN}/temp-storage/objects/YYYY/MM/DD/<fileId>`，必然包含 R2 object key，屬於直接 CDN 交付的既定設計。`download_only` 檔案的 object 不會出現在回應中，但其 key 可由公開 file id 與建立日期推得；因為允許 CDN 直接存取，這是已接受的行為。
 - `/file/:id` 是前端單檔頁面。
 - 白名單媒體可使用 `cdn.jwander.net` 的 R2 URL inline 預覽。
 - `/p/:id` 是 Worker 預覽 fallback。
@@ -262,6 +267,11 @@ Schema 只透過 `migrations/` 依序演進。不得修改已在正式環境套�
 
 - `UPLOAD_ACCESS_CODE`
 
+Cloudflare Access 驗證設定（程式上為選用 binding，正式環境必須設定，缺少或格式錯誤時 admin fail closed）：
+
+- `ACCESS_TEAM_DOMAIN`
+- `ACCESS_AUD`
+
 秘密只放 `.dev.vars` 或 Cloudflare runtime secrets，不放 Git、前端、文件、log 或 Workers Builds 的公開變數。
 
 ## 10. 部署與可觀測性
@@ -277,7 +287,7 @@ Schema 只透過 `migrations/` 依序演進。不得修改已在正式環境套�
 - [ ] 權限是否在後端 enforcement，而不只是 UI？
 - [ ] D1 與 R2 是否可能留下 reservation、orphan 或重複扣帳？
 - [ ] 是否只操作 `temp-storage/objects/`？
-- [ ] API 是否避免回傳 object key、hash、pepper 或 secret？
+- [ ] API 是否避免回傳 hash、pepper、secret 或 invitation ID，且除白名單 inline 媒體的 CDN `previewUrl` 外不暴露 R2 object key？
 - [ ] Session 到期、撤銷、額度耗盡與重試路徑是否有測試？
 - [ ] 新 schema 是否使用新的 migration 編號？
 - [ ] Cleanup、reconciliation、Range/HEAD 與 public URL 是否仍相容？
